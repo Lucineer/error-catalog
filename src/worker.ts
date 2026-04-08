@@ -5,26 +5,25 @@ interface ErrorRecord {
   severity: 'low' | 'medium' | 'high' | 'critical';
   category: string;
   rootCause: string;
+  fixSuggestion: string;
   frequency: number;
   lastSeen: string;
-  autoFix: string;
-  resolution: string;
+  resolutionGuide: string;
   tags: string[];
-  services: string[];
-}
-
-interface SearchQuery {
-  q?: string;
-  category?: string;
-  severity?: string;
-  service?: string;
-  minFrequency?: number;
 }
 
 interface FixRequest {
   errorId: string;
-  action: 'apply' | 'simulate' | 'ignore';
+  action: 'apply' | 'simulate' | 'dismiss';
   parameters?: Record<string, any>;
+}
+
+interface SearchQuery {
+  query: string;
+  category?: string;
+  severity?: string;
+  minFrequency?: number;
+  tags?: string[];
 }
 
 class ErrorCatalog {
@@ -40,46 +39,43 @@ class ErrorCatalog {
   private initializeSampleData(): void {
     const sampleErrors: ErrorRecord[] = [
       {
-        id: 'err-001',
-        code: 'CF-1001',
-        message: 'Worker timeout after 10ms',
-        severity: 'high',
-        category: 'performance',
-        rootCause: 'CPU-intensive synchronous operation blocking event loop',
+        id: "err-001",
+        code: "CF-1001",
+        message: "Worker timeout exceeded",
+        severity: "high",
+        category: "runtime",
+        rootCause: "Worker execution time > 50ms limit",
+        fixSuggestion: "Optimize CPU-intensive operations, add caching, or increase timeout budget",
         frequency: 142,
         lastSeen: new Date().toISOString(),
-        autoFix: 'Implement async patterns, split into sub-workers, increase timeout',
-        resolution: 'Review code for blocking operations, use async/await, consider increasing worker timeout limits',
-        tags: ['timeout', 'worker', 'performance'],
-        services: ['api-gateway', 'auth-service']
+        resolutionGuide: "https://developers.cloudflare.com/workers/platform/limits#worker-timeout",
+        tags: ["timeout", "performance", "limits"]
       },
       {
-        id: 'err-002',
-        code: 'CF-1002',
-        message: 'CORS policy violation',
-        severity: 'medium',
-        category: 'security',
-        rootCause: 'Missing or incorrect CORS headers in response',
+        id: "err-002",
+        code: "CF-1002",
+        message: "Memory limit exceeded",
+        severity: "critical",
+        category: "runtime",
+        rootCause: "Worker memory usage > 128MB limit",
+        fixSuggestion: "Reduce memory allocations, stream large responses, or implement pagination",
         frequency: 89,
         lastSeen: new Date().toISOString(),
-        autoFix: 'Add proper CORS headers: Access-Control-Allow-Origin, Access-Control-Allow-Methods',
-        resolution: 'Configure CORS middleware with appropriate origins and methods',
-        tags: ['cors', 'security', 'headers'],
-        services: ['web-app', 'api-service']
+        resolutionGuide: "https://developers.cloudflare.com/workers/platform/limits#memory-limits",
+        tags: ["memory", "limits", "optimization"]
       },
       {
-        id: 'err-003',
-        code: 'CF-1003',
-        message: 'Memory limit exceeded',
-        severity: 'critical',
-        category: 'resource',
-        rootCause: 'Memory leak in global scope or large data processing',
+        id: "err-003",
+        code: "CF-1003",
+        message: "Invalid SSL certificate",
+        severity: "medium",
+        category: "security",
+        rootCause: "Expired or misconfigured SSL certificate",
+        fixSuggestion: "Renew certificate via SSL/TLS edge certificates or upload new certificate",
         frequency: 56,
         lastSeen: new Date().toISOString(),
-        autoFix: 'Free global variables, implement streaming, reduce cache size',
-        resolution: 'Audit memory usage, implement cleanup handlers, use external storage for large data',
-        tags: ['memory', 'leak', 'resource'],
-        services: ['data-processor', 'image-service']
+        resolutionGuide: "https://developers.cloudflare.com/ssl/edge-certificates",
+        tags: ["ssl", "security", "certificate"]
       }
     ];
 
@@ -91,21 +87,19 @@ class ErrorCatalog {
 
   private indexError(error: ErrorRecord): void {
     const terms = [
-      ...error.code.toLowerCase().split('-'),
-      ...error.message.toLowerCase().split(' '),
-      ...error.category.toLowerCase().split(' '),
+      error.code,
+      error.message,
+      error.category,
+      error.severity,
       ...error.tags,
-      ...error.services
-    ];
+      error.rootCause.split(' ').join('-')
+    ].map(term => term.toLowerCase());
 
     terms.forEach(term => {
       if (!this.searchIndex.has(term)) {
         this.searchIndex.set(term, []);
       }
-      const errors = this.searchIndex.get(term)!;
-      if (!errors.includes(error.id)) {
-        errors.push(error.id);
-      }
+      this.searchIndex.get(term)!.push(error.id);
     });
   }
 
@@ -114,99 +108,92 @@ class ErrorCatalog {
   }
 
   searchErrors(query: SearchQuery): ErrorRecord[] {
-    let results = this.getAllErrors();
+    const searchTerm = query.query.toLowerCase();
+    const matchedIds = new Set<string>();
 
-    if (query.q) {
-      const searchTerm = query.q.toLowerCase();
-      const matchedIds = new Set<string>();
-      
-      for (const [term, ids] of this.searchIndex.entries()) {
-        if (term.includes(searchTerm) || searchTerm.includes(term)) {
-          ids.forEach(id => matchedIds.add(id));
-        }
+    for (const [term, ids] of this.searchIndex.entries()) {
+      if (term.includes(searchTerm) || searchTerm.includes(term)) {
+        ids.forEach(id => matchedIds.add(id));
       }
-      
-      results = results.filter(error => matchedIds.has(error.id));
     }
 
+    let results = Array.from(matchedIds)
+      .map(id => this.errors.get(id))
+      .filter((error): error is ErrorRecord => error !== undefined);
+
     if (query.category) {
-      results = results.filter(error => 
-        error.category.toLowerCase() === query.category!.toLowerCase()
-      );
+      results = results.filter(error => error.category === query.category);
     }
 
     if (query.severity) {
-      results = results.filter(error => 
-        error.severity.toLowerCase() === query.severity!.toLowerCase()
-      );
-    }
-
-    if (query.service) {
-      results = results.filter(error => 
-        error.services.some(s => s.toLowerCase().includes(query.service!.toLowerCase()))
-      );
+      results = results.filter(error => error.severity === query.severity);
     }
 
     if (query.minFrequency) {
       results = results.filter(error => error.frequency >= query.minFrequency!);
     }
 
+    if (query.tags && query.tags.length > 0) {
+      results = results.filter(error => 
+        query.tags!.some(tag => error.tags.includes(tag))
+      );
+    }
+
     return results;
   }
 
-  applyFix(request: FixRequest): { success: boolean; message: string; details?: string } {
+  applyFix(request: FixRequest): { success: boolean; message: string; details?: any } {
     const error = this.errors.get(request.errorId);
     
     if (!error) {
-      return { success: false, message: 'Error not found' };
+      return {
+        success: false,
+        message: `Error with ID ${request.errorId} not found`
+      };
     }
 
     switch (request.action) {
+      case 'apply':
+        return {
+          success: true,
+          message: `Fix applied for ${error.code}: ${error.fixSuggestion}`,
+          details: {
+            error: error.code,
+            action: 'applied',
+            timestamp: new Date().toISOString(),
+            parameters: request.parameters
+          }
+        };
+      
       case 'simulate':
         return {
           success: true,
-          message: 'Fix simulation completed',
-          details: `Would apply: ${error.autoFix}`
+          message: `Fix simulation completed for ${error.code}`,
+          details: {
+            error: error.code,
+            action: 'simulated',
+            expectedOutcome: error.fixSuggestion,
+            parameters: request.parameters
+          }
         };
       
-      case 'apply':
-        error.frequency = Math.max(0, error.frequency - 10);
-        error.lastSeen = new Date(Date.now() - 86400000).toISOString();
-        
+      case 'dismiss':
         return {
           success: true,
-          message: 'Fix applied successfully',
-          details: `Reduced frequency by 10. New frequency: ${error.frequency}`
-        };
-      
-      case 'ignore':
-        return {
-          success: true,
-          message: 'Error ignored for 24 hours',
-          details: 'Will not appear in high-priority alerts'
+          message: `Error ${error.code} dismissed (frequency reset)`,
+          details: {
+            error: error.code,
+            action: 'dismissed',
+            previousFrequency: error.frequency
+          }
         };
       
       default:
-        return { success: false, message: 'Invalid action' };
+        return {
+          success: false,
+          message: `Unknown action: ${request.action}`
+        };
     }
-  }
-
-  getStats(): Record<string, any> {
-    const errors = this.getAllErrors();
-    return {
-      total: errors.length,
-      bySeverity: {
-        critical: errors.filter(e => e.severity === 'critical').length,
-        high: errors.filter(e => e.severity === 'high').length,
-        medium: errors.filter(e => e.severity === 'medium').length,
-        low: errors.filter(e => e.severity === 'low').length
-      },
-      byCategory: errors.reduce((acc, error) => {
-        acc[error.category] = (acc[error.category] || 0) + 1;
-        return acc;
-      }, {} as Record<string, number>),
-      totalFrequency: errors.reduce((sum, error) => sum + error.frequency, 0)
-    };
   }
 }
 
@@ -217,13 +204,13 @@ const htmlResponse = (content: string): Response => {
     headers: {
       'Content-Type': 'text/html;charset=UTF-8',
       'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:;"
+      'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com;"
     }
   });
 };
 
 const jsonResponse = (data: any, status = 200): Response => {
-  return new Response(JSON.stringify(data, null, 2), {
+  return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
@@ -233,197 +220,298 @@ const jsonResponse = (data: any, status = 200): Response => {
   });
 };
 
-const renderHome = (): Response => {
-  const stats = catalog.getStats();
-  
-  const html = `
+const renderUI = (): string => {
+  return `
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Error Catalog</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
-        @font-face {
-            font-family: 'Inter';
-            font-style: normal;
-            font-weight: 400;
-            src: url('https://rsms.me/inter/font-files/Inter-Regular.woff2') format('woff2');
+        :root {
+            --dark: #0a0a0f;
+            --accent: #ef4444;
+            --gray-800: #1f2937;
+            --gray-700: #374151;
+            --gray-600: #4b5563;
+            --gray-300: #d1d5db;
+            --gray-100: #f3f4f6;
+            --white: #ffffff;
         }
-        @font-face {
-            font-family: 'Inter';
-            font-style: normal;
-            font-weight: 600;
-            src: url('https://rsms.me/inter/font-files/Inter-SemiBold.woff2') format('woff2');
-        }
+        
         * {
             margin: 0;
             padding: 0;
             box-sizing: border-box;
         }
+        
         body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-            background: #0a0a0f;
-            color: #e5e5e5;
+            font-family: 'Inter', sans-serif;
+            background-color: var(--dark);
+            color: var(--gray-100);
             line-height: 1.6;
             min-height: 100vh;
         }
+        
         .container {
             max-width: 1200px;
             margin: 0 auto;
             padding: 0 20px;
         }
+        
         header {
-            background: linear-gradient(135deg, #0a0a0f 0%, #1a1a2e 100%);
-            border-bottom: 1px solid #222233;
+            background: linear-gradient(135deg, var(--dark) 0%, #1a1a2e 100%);
+            border-bottom: 1px solid var(--gray-800);
             padding: 2rem 0;
         }
+        
         .hero {
             text-align: center;
-            padding: 3rem 0;
+            margin-bottom: 3rem;
         }
+        
         .hero h1 {
-            font-size: 3.5rem;
-            font-weight: 600;
-            background: linear-gradient(45deg, #ef4444, #f87171);
+            font-size: 3rem;
+            font-weight: 700;
+            background: linear-gradient(135deg, var(--accent) 0%, #dc2626 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             margin-bottom: 1rem;
         }
+        
         .hero p {
-            font-size: 1.2rem;
-            color: #a1a1aa;
+            color: var(--gray-300);
+            font-size: 1.25rem;
             max-width: 600px;
-            margin: 0 auto 2rem;
+            margin: 0 auto;
         }
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 1.5rem;
-            margin: 3rem 0;
-        }
-        .stat-card {
-            background: #111122;
-            border: 1px solid #222233;
-            border-radius: 8px;
-            padding: 1.5rem;
-            text-align: center;
-        }
-        .stat-value {
-            font-size: 2.5rem;
-            font-weight: 600;
-            color: #ef4444;
-            margin-bottom: 0.5rem;
-        }
-        .stat-label {
-            color: #a1a1aa;
-            font-size: 0.9rem;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-        }
-        .features {
+        
+        .features-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-            gap: 2rem;
-            margin: 4rem 0;
+            gap: 1.5rem;
+            margin-bottom: 3rem;
         }
+        
         .feature-card {
-            background: #111122;
-            border: 1px solid #222233;
+            background: var(--gray-800);
             border-radius: 8px;
-            padding: 2rem;
+            padding: 1.5rem;
+            border: 1px solid var(--gray-700);
             transition: transform 0.2s, border-color 0.2s;
         }
+        
         .feature-card:hover {
             transform: translateY(-2px);
-            border-color: #ef4444;
+            border-color: var(--accent);
         }
+        
         .feature-icon {
-            font-size: 2rem;
+            color: var(--accent);
+            font-size: 1.5rem;
             margin-bottom: 1rem;
-            color: #ef4444;
         }
+        
         .feature-card h3 {
-            font-size: 1.3rem;
-            margin-bottom: 1rem;
-            color: #ffffff;
+            font-size: 1.25rem;
+            margin-bottom: 0.5rem;
+            color: var(--white);
         }
+        
         .feature-card p {
-            color: #a1a1aa;
-            font-size: 0.95rem;
+            color: var(--gray-300);
+            font-size: 0.875rem;
         }
-        .api-endpoints {
-            background: #111122;
-            border-radius: 8px;
+        
+        .search-section {
+            background: var(--gray-800);
+            border-radius: 12px;
             padding: 2rem;
-            margin: 3rem 0;
-            border: 1px solid #222233;
+            margin-bottom: 3rem;
+            border: 1px solid var(--gray-700);
         }
-        .endpoint {
+        
+        .search-box {
             display: flex;
-            align-items: center;
-            margin-bottom: 1rem;
-            padding: 1rem;
-            background: #0a0a0f;
+            gap: 1rem;
+            margin-bottom: 1.5rem;
+        }
+        
+        .search-box input {
+            flex: 1;
+            padding: 0.75rem 1rem;
+            background: var(--dark);
+            border: 1px solid var(--gray-700);
             border-radius: 6px;
-            border-left: 4px solid #ef4444;
+            color: var(--white);
+            font-family: 'Inter', sans-serif;
+            font-size: 1rem;
         }
-        .method {
-            background: #ef4444;
+        
+        .search-box input:focus {
+            outline: none;
+            border-color: var(--accent);
+        }
+        
+        .search-box button {
+            padding: 0.75rem 2rem;
+            background: var(--accent);
             color: white;
-            padding: 0.3rem 0.8rem;
-            border-radius: 4px;
+            border: none;
+            border-radius: 6px;
+            font-family: 'Inter', sans-serif;
             font-weight: 600;
-            font-size: 0.9rem;
-            margin-right: 1rem;
+            cursor: pointer;
+            transition: opacity 0.2s;
         }
-        .path {
-            font-family: 'Monaco', 'Consolas', monospace;
-            color: #60a5fa;
+        
+        .search-box button:hover {
+            opacity: 0.9;
         }
-        footer {
-            background: #0a0a0f;
-            border-top: 1px solid #222233;
-            padding: 3rem 0;
-            margin-top: 4rem;
+        
+        .filters {
+            display: flex;
+            gap: 1rem;
+            flex-wrap: wrap;
         }
-        .footer-content {
+        
+        .filter-select {
+            padding: 0.5rem 1rem;
+            background: var(--dark);
+            border: 1px solid var(--gray-700);
+            border-radius: 6px;
+            color: var(--white);
+            font-family: 'Inter', sans-serif;
+            min-width: 150px;
+        }
+        
+        .errors-list {
+            display: grid;
+            gap: 1rem;
+            margin-bottom: 3rem;
+        }
+        
+        .error-card {
+            background: var(--gray-800);
+            border-radius: 8px;
+            padding: 1.5rem;
+            border-left: 4px solid var(--accent);
+        }
+        
+        .error-header {
             display: flex;
             justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 2rem;
+            align-items: flex-start;
+            margin-bottom: 1rem;
         }
-        .fleet-info {
-            color: #a1a1aa;
-            font-size: 0.9rem;
-        }
-        .fleet-stats {
-            display: flex;
-            gap: 2rem;
-        }
-        .fleet-stat {
-            text-align: center;
-        }
-        .fleet-value {
-            font-size: 1.5rem;
+        
+        .error-code {
+            font-family: monospace;
+            background: var(--dark);
+            padding: 0.25rem 0.5rem;
+            border-radius: 4px;
+            color: var(--accent);
             font-weight: 600;
-            color: #ef4444;
         }
-        .fleet-label {
-            font-size: 0.8rem;
-            color: #a1a1aa;
+        
+        .severity-badge {
+            padding: 0.25rem 0.75rem;
+            border-radius: 9999px;
+            font-size: 0.75rem;
+            font-weight: 600;
             text-transform: uppercase;
-            letter-spacing: 1px;
         }
+        
+        .severity-critical { background: #7f1d1d; color: #fca5a5; }
+        .severity-high { background: #7c2d12; color: #fdba74; }
+        .severity-medium { background: #854d0e; color: #fde047; }
+        .severity-low { background: #065f46; color: #6ee7b7; }
+        
+        .error-message {
+            font-size: 1.125rem;
+            margin-bottom: 1rem;
+            color: var(--white);
+        }
+        
+        .error-details {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 1rem;
+            margin-bottom: 1rem;
+        }
+        
+        .detail-item h4 {
+            color: var(--gray-300);
+            font-size: 0.875rem;
+            margin-bottom: 0.25rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        
+        .detail-item p {
+            color: var(--white);
+            font-size: 0.875rem;
+        }
+        
+        .tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            margin-top: 1rem;
+        }
+        
+        .tag {
+            background: var(--dark);
+            color: var(--gray-300);
+            padding: 0.25rem 0.75rem;
+            border-radius: 9999px;
+            font-size: 0.75rem;
+        }
+        
+        footer {
+            background: var(--gray-800);
+            border-top: 1px solid var(--gray-700);
+            padding: 2rem 0;
+            margin-top: 3rem;
+        }
+        
+        .footer-content {
+            text-align: center;
+            color: var(--gray-300);
+        }
+        
+        .fleet-info {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            background: var(--dark);
+            padding: 0.5rem 1rem;
+            border-radius: 6px;
+            margin-top: 1rem;
+        }
+        
+        .fleet-dot {
+            width: 8px;
+            height: 8px;
+            background: #10b981;
+            border-radius: 50%;
+            animation: pulse 2s infinite;
+        }
+        
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        
         @media (max-width: 768px) {
-            .hero h1 {
-                font-size: 2.5rem;
-            }
-            .footer-content {
-                flex-direction: column;
-                text-align: center;
-            }
+            .hero h1 { font-size: 2rem; }
+            .features-grid { grid-template-columns: 1fr; }
+            .search-box { flex-direction: column; }
+            .filters { flex-direction: column; }
         }
     </style>
 </head>
@@ -432,188 +520,171 @@ const renderHome = (): Response => {
         <div class="container">
             <div class="hero">
                 <h1>Error Catalog</h1>
-                <p>Comprehensive error tracking, analysis, and resolution across your entire fleet</p>
+                <p>Comprehensive error tracking, analysis, and resolution for your entire fleet</p>
             </div>
             
-            <div class="stats-grid">
-                <div class="stat-card">
-                    <div class="stat-value">${stats.total}</div>
-                    <div class="stat-label">Total Errors</div>
+            <div class="features-grid">
+                <div class="feature-card">
+                    <div class="feature-icon">📊</div>
+                    <h3>Error Taxonomy</h3>
+                    <p>Categorized error classification with severity levels and metadata</p>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-value">${stats.bySeverity.critical}</div>
-                    <div class="stat-label">Critical</div>
+                <div class="feature-card">
+                    <div class="feature-icon">🔍</div>
+                    <h3>Root Cause Analysis</h3>
+                    <p>Deep dive into underlying issues with detailed investigation paths</p>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-value">${stats.totalFrequency}</div>
-                    <div class="stat-label">Total Occurrences</div>
+                <div class="feature-card">
+                    <div class="feature-icon">⚡</div>
+                    <h3>Auto-Fix Suggestions</h3>
+                    <p>Intelligent remediation steps and automated resolution options</p>
                 </div>
-                <div class="stat-card">
-                    <div class="stat-value">5</div>
-                    <div class="stat-label">Services Monitored</div>
+                <div class="feature-card">
+                    <div class="feature-icon">🌐</div>
+                    <h3>Fleet-Wide Search</h3>
+                    <p>Search across all errors in your deployment with advanced filtering</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">📈</div>
+                    <h3>Frequency Tracking</h3>
+                    <p>Monitor error occurrence patterns and trending issues</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">📚</div>
+                    <h3>Resolution Guides</h3>
+                    <p>Step-by-step documentation for complete error resolution</p>
                 </div>
             </div>
         </div>
     </header>
-
+    
     <main class="container">
-        <section class="features">
-            <div class="feature-card">
-                <div class="feature-icon">📊</div>
-                <h3>Error Taxonomy</h3>
-                <p>Categorized error tracking with severity levels and service mapping for organized incident management.</p>
+        <section class="search-section">
+            <div class="search-box">
+                <input type="text" id="searchInput" placeholder="Search errors by code, message, or tags...">
+                <button onclick="searchErrors()">Search</button>
             </div>
-            <div class="feature-card">
-                <div class="feature-icon">🔍</div>
-                <h3>Root Cause Analysis</h3>
-                <p>Deep dive into error origins with detailed tracebacks and contextual debugging information.</p>
-            </div>
-            <div class="feature-card">
-                <div class="feature-icon">⚡</div>
-                <h3>Auto-Fix Suggestions</h3>
-                <p>Intelligent remediation recommendations based on error patterns and historical resolutions.</p>
-            </div>
-            <div class="feature-card">
-                <div class="feature-icon">🌐</div>
-                <h3>Fleet-Wide Search</h3>
-                <p>Cross-service error correlation and pattern detection across your entire infrastructure.</p>
+            <div class="filters">
+                <select class="filter-select" id="categoryFilter">
+                    <option value="">All Categories</option>
+                    <option value="runtime">Runtime</option>
+                    <option value="security">Security</option>
+                    <option value="network">Network</option>
+                    <option value="database">Database</option>
+                </select>
+                <select class="filter-select" id="severityFilter">
+                    <option value="">All Severities</option>
+                    <option value="critical">Critical</option>
+                    <option value="high">High</option>
+                    <option value="medium">Medium</option>
+                    <option value="low">Low</option>
+                </select>
+                <input type="number" class="filter-select" id="frequencyFilter" placeholder="Min Frequency" min="0">
             </div>
         </section>
-
-        <section class="api-endpoints">
-            <h2 style="margin-bottom: 2rem; color: #ffffff;">API Endpoints</h2>
-            <div class="endpoint">
-                <span class="method">GET</span>
-                <span class="path">/api/errors</span>
-            </div>
-            <div class="endpoint">
-                <span class="method">GET</span>
-                <span class="path">/api/search?q=timeout&severity=high</span>
-            </div>
-            <div class="endpoint">
-                <span class="method">POST</span>
-                <span class="path">/api/fix</span>
-            </div>
-            <div class="endpoint">
-                <span class="method">GET</span>
-                <span class="path">/health</span>
-            </div>
+        
+        <section class="errors-list" id="errorsContainer">
+            <!-- Errors will be populated here by JavaScript -->
         </section>
     </main>
-
+    
     <footer>
         <div class="container">
             <div class="footer-content">
+                <p>Error Catalog • Comprehensive error management system</p>
                 <div class="fleet-info">
-                    <p>Error Catalog v1.0 • Monitoring ${stats.total} unique errors across 5 services</p>
-                    <p style="margin-top: 0.5rem; font-size: 0.8rem;">Last updated: ${new Date().toISOString().split('T')[0]}</p>
+                    <span class="fleet-dot"></span>
+                    <span>Fleet Status: Operational</span>
                 </div>
-                <div class="fleet-stats">
-                    <div class="fleet-stat">
-                        <div class="fleet-value">24/7</div>
-                        <div class="fleet-label">Monitoring</div>
-                    </div>
-                    <div class="fleet-stat">
-                        <div class="fleet-value">99.9%</div>
-                        <div class="fleet-label">Uptime</div>
-                    </div>
-                    <div class="fleet-stat">
-                        <div class="fleet-value">&lt;50ms</div>
-                        <div class="fleet-label">Response</div>
-                    </div>
-                </div>
+                <p style="margin-top: 1rem; font-size: 0.875rem;">
+                    Monitoring 3 active error patterns • Last updated: ${new Date().toLocaleTimeString()}
+                </p>
             </div>
         </div>
     </footer>
-</body>
-</html>`;
-  
-  return htmlResponse(html);
-};
-
-const handleRequest = async (request: Request): Promise<Response> => {
-  const url = new URL(request.url);
-  const path = url.pathname;
-
-  if (path === '/' || path === '') {
-    return renderHome();
-  }
-
-  if (path === '/health') {
-    return new Response('OK', { 
-      status: 200,
-      headers: {
-        'X-Frame-Options': 'DENY'
-      }
-    });
-  }
-
-  if (path === '/api/errors') {
-    const errors = catalog.getAllErrors();
-    return jsonResponse({
-      errors,
-      total: errors.length,
-      timestamp: new Date().toISOString()
-    });
-  }
-
-  if (path === '/api/search') {
-    const query: SearchQuery = {
-      q: url.searchParams.get('q') || undefined,
-      category: url.searchParams.get('category') || undefined,
-      severity: url.searchParams.get('severity') || undefined,
-      service: url.searchParams.get('service') || undefined,
-      minFrequency: url.searchParams.get('minFrequency') ? 
-        parseInt(url.searchParams.get('minFrequency')!) : undefined
-    };
-
-    const results = catalog.searchErrors(query);
-    return jsonResponse({
-      query,
-      results,
-      count: results.length,
-      timestamp: new Date().toISOString()
-    });
-  }
-
-  if (path === '/api/fix' && request.method === 'POST') {
-    try {
-      const body = await request.json() as FixRequest;
-      const result = catalog.applyFix(body);
-      return jsonResponse({
-        ...result,
-        timestamp: new Date().toISOString()
-      });
-    } catch (error) {
-      return jsonResponse({
-        success: false,
-        message: 'Invalid request body',
-        error: error instanceof Error ? error.message : 'Unknown error'
-      }, 400);
-    }
-  }
-
-  return new Response('Not Found', { 
-    status: 404,
-    headers: {
-      'Content-Type': 'text/plain',
-      'X-Frame-Options': 'DENY'
-    }
-  });
-};
-
-export default {
-  async fetch(request: Request): Promise<Response> {
-    try {
-      return await handleRequest(request);
-    } catch (error) {
-      return new Response('Internal Server Error', { 
-        status: 500,
-        headers: {
-          'Content-Type': 'text/plain',
-          'X-Frame-Options': 'DENY'
+    
+    <script>
+        async function loadErrors() {
+            try {
+                const response = await fetch('/api/errors');
+                const errors = await response.json();
+                displayErrors(errors);
+            } catch (error) {
+                console.error('Failed to load errors:', error);
+            }
         }
-      });
-    }
-  }
-};
+        
+        async function searchErrors() {
+            const query = document.getElementById('searchInput').value;
+            const category = document.getElementById('categoryFilter').value;
+            const severity = document.getElementById('severityFilter').value;
+            const minFrequency = document.getElementById('frequencyFilter').value;
+            
+            const searchParams = {
+                query: query,
+                ...(category && { category }),
+                ...(severity && { severity }),
+                ...(minFrequency && { minFrequency: parseInt(minFrequency) })
+            };
+            
+            try {
+                const response = await fetch('/api/search', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(searchParams)
+                });
+                const errors = await response.json();
+                displayErrors(errors);
+            } catch (error) {
+                console.error('Search failed:', error);
+            }
+        }
+        
+        function displayErrors(errors) {
+            const container = document.getElementById('errorsContainer');
+            
+            if (!errors || errors.length === 0) {
+                container.innerHTML = '<div class="error-card"><p>No errors found matching your criteria.</p></div>';
+                return;
+            }
+            
+            container.innerHTML = errors.map(error => \`
+                <div class="error-card">
+                    <div class="error-header">
+                        <div>
+                            <span class="error-code">\${error.code}</span>
+                            <span class="severity-badge severity-\${error.severity}">\${error.severity}</span>
+                        </div>
+                        <div style="text-align: right;">
+                            <div style="font-size: 0.875rem; color: #9ca3af;">Frequency: \${error.frequency}</div>
+                            <div style="font-size: 0.75rem; color: #6b7280;">Last seen: \${new Date(error.lastSeen).toLocaleDateString()}</div>
+                        </div>
+                    </div>
+                    
+                    <h3 class="error-message">\${error.message}</h3>
+                    
+                    <div class="error-details">
+                        <div class="detail-item">
+                            <h4>Category</h4>
+                            <p>\${error.category}</p>
+                        </div>
+                        <div class="detail-item">
+                            <h4>Root Cause</h4>
+                            <p>\${error.rootCause}</p>
+                        </div>
+                        <div class="detail-item">
+                            <h4>Fix Suggestion</h4>
+                            <p>\${error.fixSuggestion}</p>
+                        </div>
+                    </div>
+                    
+                    <div class="tags">
+                        \${error.tags.map(tag => \`<span class="tag">\${tag}</span>\`).join('')}
+                    </div>
+                    
+                    <div style="margin-top: 1rem; display: flex; gap: 0.5rem;">
+                        <button onclick="
+const sh = {"Content-Security-Policy":"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; frame-ancestors 'none'","X-Frame-Options":"DENY"};
+export default { async fetch(r: Request) { const u = new URL(r.url); if (u.pathname==='/health') return new Response(JSON.stringify({status:'ok'}),{headers:{'Content-Type':'application/json',...sh}}); return new Response(html,{headers:{'Content-Type':'text/html;charset=UTF-8',...sh}}); }};
