@@ -1,6 +1,6 @@
 # error-catalog
 
-Comprehensive error catalog — fleet-wide error taxonomy, causes, and fixes
+Comprehensive error catalog
 
 Part of the [Cocapn fleet](https://github.com/Lucineer/the-fleet).
 
